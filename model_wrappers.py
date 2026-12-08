@@ -203,15 +203,18 @@ class ContrastiveDecodingWrapper(BaseModelWrapper):
         eos_ids = _eos_ids(self.tokenizer)
 
         with torch.no_grad():
-            base_kv = self.base_model(input_ids, use_cache=True).past_key_values
-            expert_kv = self.expert_model(input_ids, use_cache=True).past_key_values
+            # The prompt pass already gives the logits for the first new token,
+            # so only tokens generated after it are fed back in.
+            base_out = self.base_model(input_ids, use_cache=True)
+            exp_out = self.expert_model(input_ids, use_cache=True)
 
-            for _ in range(self.max_new_tokens):
-                base_out = self.base_model(generated_ids[:, -1:], past_key_values=base_kv, use_cache=True)
+            for step in range(self.max_new_tokens):
+                if step > 0:
+                    base_out = self.base_model(generated_ids[:, -1:], past_key_values=base_kv, use_cache=True)
+                    exp_out = self.expert_model(generated_ids[:, -1:], past_key_values=expert_kv, use_cache=True)
                 base_kv = base_out.past_key_values
                 base_logits = base_out.logits[0, -1].float()
 
-                exp_out = self.expert_model(generated_ids[:, -1:], past_key_values=expert_kv, use_cache=True)
                 expert_kv = exp_out.past_key_values
                 expert_logits = exp_out.logits[0, -1].float()
 
@@ -487,20 +490,23 @@ class CPRWrapper(BaseModelWrapper):
         with torch.no_grad():
             prompt_out = self.base_model(input_ids, output_hidden_states=True, use_cache=True)
             pooled_context = self._pooled_question_context(prompt, prompt_out.hidden_states[-1])
-            base_kv = prompt_out.past_key_values
             expert_kv = None
             prev_need_expert = False
 
         momentum = 0.0
 
         with torch.no_grad():
-            for _ in range(self.max_new_tokens):
-                base_out = self.base_model(
-                    generated_ids[:, -1:],
-                    past_key_values=base_kv,
-                    output_hidden_states=True,
-                    use_cache=True,
-                )
+            # The prompt pass already gives the first new token's logits and
+            # hidden state, so only tokens generated after it are fed back in.
+            base_out = prompt_out
+            for step in range(self.max_new_tokens):
+                if step > 0:
+                    base_out = self.base_model(
+                        generated_ids[:, -1:],
+                        past_key_values=base_kv,
+                        output_hidden_states=True,
+                        use_cache=True,
+                    )
                 base_kv = base_out.past_key_values
                 base_logits = base_out.logits[:, -1, :]
 
